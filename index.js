@@ -20,10 +20,36 @@ app.use(
   })
 );
 
+const jsonParser = express.json({ limit: "2mb" });
+const testSaveRawParser = express.raw({
+  type: () => true,
+  limit: "512kb",
+});
+
+app.use((req, res, next) => {
+  if (req.method !== "POST" || req.path !== "/test-save") {
+    return jsonParser(req, res, next);
+  }
+  testSaveRawParser(req, res, (err) => {
+    if (err) return next(err);
+    try {
+      const buf = req.body;
+      const text = Buffer.isBuffer(buf) ? buf.toString("utf8").trim() : "";
+      req.body = text ? JSON.parse(text) : {};
+    } catch {
+      req.body = null;
+    }
+    next();
+  });
+});
+
 /** @type {Map<string, { ip: string, tv_id: string | null, count: number, created_at: string, updated_at: string }>} */
 const pingStore = new Map();
 
 const tvCodes = new Set();
+
+/** @type {Array<{ received_at: string, ip: string } & Record<string, unknown>>} */
+const testSaveStore = [];
 
 const CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -136,12 +162,82 @@ app.get("/ping-count", (_req, res) => {
   });
 });
 
+app.post("/test-save", (req, res) => {
+  const body = req.body;
+
+  if (body === null) {
+    return res.status(400).json({
+      error: "Body deve ser JSON válido (UTF-8).",
+    });
+  }
+
+  if (
+    body === undefined ||
+    typeof body !== "object" ||
+    Array.isArray(body)
+  ) {
+    return res.status(400).json({
+      error:
+        'Envie um objeto JSON no body (ex.: {"saved":true,"location":"...", "code":"..."}).',
+    });
+  }
+
+  const codeRaw = body.code;
+  const code =
+    typeof codeRaw === "string" ? codeRaw.trim() : String(codeRaw ?? "").trim();
+
+  if (!code) {
+    return res.status(400).json({
+      error:
+        'O campo "code" é obrigatório (string não vazia). O campo "saved" pode ser true ou false.',
+    });
+  }
+
+  const receivedAt = new Date().toISOString();
+  const entry = Object.assign({}, body, {
+    code,
+    received_at: receivedAt,
+    ip: req.clientIp,
+  });
+
+  testSaveStore.push(entry);
+  return res.status(201).json({ ok: true, total: testSaveStore.length });
+});
+
+app.get("/view-test-save", (req, res) => {
+  const q = req.query.saved;
+  let items = testSaveStore;
+
+  if (q === "true" || q === "1") {
+    items = testSaveStore.filter((x) => x.saved === true);
+  } else if (q === "false" || q === "0") {
+    items = testSaveStore.filter((x) => x.saved === false);
+  }
+
+  const counts = {
+    all: testSaveStore.length,
+    saved_true: testSaveStore.filter((x) => x.saved === true).length,
+    saved_false: testSaveStore.filter((x) => x.saved === false).length,
+    saved_omitted: testSaveStore.filter(
+      (x) => x.saved !== true && x.saved !== false
+    ).length,
+  };
+
+  res.json({
+    total: items.length,
+    counts,
+    items,
+  });
+});
+
 const PORT = Number(process.env.PORT) || 3008;
 const host = "0.0.0.0";
 
 const server = app.listen(PORT, host, () => {
   console.log(`API rodando na porta ${PORT} (acessível na rede em :${PORT})`);
-  console.log("Rotas: /code, /code-watch, /ping, /ping-count (somente memória, sem banco).");
+  console.log(
+    "Rotas: /code, /code-watch, /ping, /ping-count, /test-save, /view-test-save (somente memória, sem banco)."
+  );
 });
 
 server.on("error", (err) => {
